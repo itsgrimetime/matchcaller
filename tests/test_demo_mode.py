@@ -1,6 +1,5 @@
 """Tests for demo mode functionality"""
 
-from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -746,35 +745,58 @@ class TestDemoMode:
             assert kwargs["event_slug"] == "tournament/melee-abbey-tavern-137/event/melee-singles"
             assert kwargs["tournament_slug"] == "melee-abbey-tavern-137"
 
-    def test_default_pi_launch_selects_weekend_doubles_on_event_day(self):
-        test_args = ["--token", "real_token", "--short-url", "abbey", "--event-filter", "auto"]
+    @pytest.mark.parametrize("is_completed, event_filter", [(False, "auto"), (True, "doubles")])
+    def test_abbeydubs_uses_weekly_auto_once_doubles_tournament_completes(
+        self, is_completed, event_filter
+    ):
+        from unittest.mock import AsyncMock, call
+
+        test_args = [
+            "--token", "real_token", "--short-url", "https://www.start.gg/abbeydubs",
+            "--event-filter", event_filter,
+        ]
+        doubles_slug = "weekend-doubles-abbey-tavern-1"
+        weekly_slug = "melee-abbey-tavern-168"
+        doubles_events = [{
+            "id": "1", "name": "Melee Doubles",
+            "slug": f"tournament/{doubles_slug}/event/melee-doubles",
+        }]
+        weekly_events = [{
+            "id": "2", "name": "Melee Singles",
+            "slug": f"tournament/{weekly_slug}/event/melee-singles",
+        }]
+
         with patch("sys.argv", ["matchcaller.py"] + test_args), patch(
-            "matchcaller.__main__.datetime"
-        ) as mock_datetime, patch(
+            "matchcaller.api.TournamentAPI"
+        ) as mock_api_class, patch(
             "matchcaller.api.MultiEventTournamentAPI"
         ) as mock_multi_api_class, patch(
             "matchcaller.__main__.TournamentDisplay"
         ) as mock_app_class, patch("matchcaller.__main__.time.sleep"):
-            mock_datetime.now.return_value = datetime(2026, 11, 21, 12)
+            mock_api = mock_api_class.return_value
+            mock_api.get_events_for_tournament = AsyncMock(
+                side_effect=[doubles_events, [], weekly_events] if is_completed else [doubles_events]
+            )
+            mock_api.is_tournament_complete = AsyncMock(return_value=is_completed)
+            mock_api.find_nearest_abbey_tournament_slug = AsyncMock(return_value=weekly_slug)
 
             main()
 
+            mock_api.is_tournament_complete.assert_awaited_once_with("abbeydubs")
             mock_multi_api_class.assert_called_once_with(
-                api_token="real_token", tournament_slug="weekend-doubles-abbey-tavern-1"
+                api_token="real_token", tournament_slug=weekly_slug if is_completed else doubles_slug,
             )
             assert mock_app_class.call_args.kwargs["api"] is mock_multi_api_class.return_value
+            if is_completed:
+                mock_api.find_nearest_abbey_tournament_slug.assert_awaited_once()
+                assert mock_api.get_events_for_tournament.await_args_list == [
+                    call("abbeydubs"), call("abbey"), call(weekly_slug),
+                ]
+            else:
+                mock_api.find_nearest_abbey_tournament_slug.assert_not_awaited()
 
-    @pytest.mark.parametrize(
-        "event_filter, launch_date",
-        [
-            ("auto", datetime(2026, 10, 27)),
-            ("auto", datetime(2026, 11, 22)),
-            ("doubles", datetime(2026, 11, 21)),
-            ("singles", datetime(2026, 11, 21)),
-            ("ammy", datetime(2026, 11, 21)),
-        ],
-    )
-    def test_abbey_weekly_startup_preserves_event_selection(self, event_filter, launch_date):
+    @pytest.mark.parametrize("event_filter", ["auto", "doubles", "singles", "ammy"])
+    def test_abbey_weekly_startup_preserves_event_selection(self, event_filter):
         from unittest.mock import AsyncMock
 
         tournament_slug = "melee-abbey-tavern-164-halloween-edition"
@@ -796,8 +818,6 @@ class TestDemoMode:
         ]
 
         with patch("sys.argv", ["matchcaller.py"] + test_args), patch(
-            "matchcaller.__main__.datetime"
-        ) as mock_datetime, patch(
             "matchcaller.api.TournamentAPI"
         ) as mock_api_class, patch(
             "matchcaller.api.MultiEventTournamentAPI"
@@ -806,7 +826,6 @@ class TestDemoMode:
         ) as mock_resolver, patch(
             "matchcaller.__main__.TournamentDisplay"
         ) as mock_app_class, patch("matchcaller.__main__.time.sleep"):
-            mock_datetime.now.return_value = launch_date
             mock_api = mock_api_class.return_value
             mock_api.get_events_for_tournament = AsyncMock(side_effect=[[], events])
             mock_api.find_nearest_abbey_tournament_slug = AsyncMock(

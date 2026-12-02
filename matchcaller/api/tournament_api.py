@@ -19,6 +19,7 @@ from .queries import (
     EVENT_ID_BY_SLUG_QUERY,
     TOURNAMENT_EVENTS_QUERY,
     TOURNAMENT_SEARCH_QUERY,
+    TOURNAMENT_STATE_QUERY,
 )
 from .transport import AiohttpTransport, HTTPTransport
 from ..utils.logging import log
@@ -30,6 +31,7 @@ _ABBEY_NAME_RE = re.compile(r"^Melee @ Abbey Tavern #\d+$", re.IGNORECASE)
 _ABBEY_SLUG_RE = re.compile(
     r"^(?:tournament/)?(melee-abbey-tavern-\d+(?:-[a-z0-9]+)*)$", re.IGNORECASE
 )
+_TOURNAMENT_COMPLETED = 3
 
 
 def _parse_abbey_search_candidate(
@@ -253,6 +255,24 @@ class TournamentAPI:
         except Exception as e:
             log(f"❌ Error fetching tournament events: {type(e).__name__}: {e}")
             return []
+
+    async def is_tournament_complete(self, tournament_slug: str) -> bool:
+        """Return true only when start.gg confirms the tournament is completed."""
+        try:
+            response = await self.transport.post_json(
+                self.base_url,
+                payload={"query": TOURNAMENT_STATE_QUERY, "variables": {"slug": tournament_slug}},
+                headers=self._headers(),
+                timeout_seconds=10,
+            )
+            data = response.json_data
+            if response.status != 200 or not isinstance(data, dict) or data.get("errors"):
+                return False
+            tournament = (data.get("data") or {}).get("tournament") or {}
+            return tournament.get("state") == _TOURNAMENT_COMPLETED
+        except Exception as exc:
+            log(f"⚠️ Could not check tournament completion for {tournament_slug}: {exc}")
+            return False
 
     async def find_nearest_abbey_tournament_slug(
         self,

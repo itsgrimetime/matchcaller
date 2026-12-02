@@ -76,6 +76,15 @@ query TournamentEvents($slug: String!) {
 """
 
 
+TOURNAMENT_STATE_QUERY = """
+query TournamentState($slug: String!) {
+    tournament(slug: $slug) {
+        state
+    }
+}
+"""
+
+
 TOURNAMENT_SEARCH_QUERY = """
 query SearchTournaments($name: String!, $after: Timestamp!, $before: Timestamp!) {
     tournaments(

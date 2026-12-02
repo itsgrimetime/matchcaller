@@ -1,11 +1,10 @@
 """Main entry point for the tournament display application."""
 
 import argparse
+import asyncio
 import os
 import sys
 import time
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 from .ui import TournamentDisplay
 from .utils.logging import log
@@ -79,7 +78,6 @@ def _resolve_event_from_tournament(
     event_filter: str | None,
 ) -> tuple[str, str]:
     """Resolve a tournament slug/page to a selected event slug."""
-    import asyncio
     from .api.dashboard_api import derive_tournament_slug_from_event_slug
 
     normalized = _normalize_short_url(tournament_slug)
@@ -107,18 +105,34 @@ def _resolve_event_from_tournament(
     raise RuntimeError(f"No events found for tournament: {normalized}")
 
 
-def _is_abbey_short_url(short_url: str) -> bool:
-    """Return whether a short URL is the Abbey weekly shortcut."""
-    return _normalize_short_url(short_url) == "abbey"
+def _resolve_short_url_events(api, short_url_slug: str) -> tuple[list[dict[str, str]], str | None]:
+    """Get events via a start.gg alias, Abbey weekly search, or web redirect."""
+    from .utils.resolve import resolve_tournament_slug_from_unique_string
 
+    events = asyncio.run(api.get_events_for_tournament(short_url_slug))
+    if events:
+        log(f"✅ Resolved short URL via start.gg API alias: {short_url_slug}")
+        return events, None
 
-def _scheduled_abbey_tournament(short_url: str, event_filter: str | None) -> str | None:
-    """Select the special tournament for the Pi's default launch on event day."""
-    if _is_abbey_short_url(short_url) and _is_auto_event_filter(event_filter):
-        if datetime.now(ZoneInfo("America/Los_Angeles")).date() == date(2026, 11, 21):
-            # Use the canonical slug so boot works even if the shortcut redirect is blocked.
-            return "weekend-doubles-abbey-tavern-1"
-    return None
+    is_abbey_weekly = short_url_slug == "abbey"
+    if is_abbey_weekly:
+        log("🔍 Falling back to start.gg API search for Abbey weekly")
+        tournament_slug = asyncio.run(api.find_nearest_abbey_tournament_slug())
+        if tournament_slug:
+            return asyncio.run(api.get_events_for_tournament(tournament_slug)), tournament_slug
+
+    try:
+        tournament_slug = resolve_tournament_slug_from_unique_string(short_url_slug)
+    except Exception as resolve_error:
+        if not is_abbey_weekly:
+            raise
+        log(f"⚠️  Short URL redirect resolution failed: {resolve_error}")
+        raise RuntimeError(
+            "Could not find a nearby Melee @ Abbey Tavern tournament "
+            "via start.gg API search or web redirect"
+        ) from resolve_error
+
+    return asyncio.run(api.get_events_for_tournament(tournament_slug)), tournament_slug
 
 
 def _choose_event(
@@ -276,15 +290,6 @@ def main():
     if args.slug:
         args.slug = _normalize_short_url(args.slug)
 
-    # The boot script pulls updates before launching Python, so the updated
-    # default takes effect on the reboot that fetches this change.
-    if args.token and args.short_url and not (args.event or args.slug or args.tournament):
-        scheduled_slug = _scheduled_abbey_tournament(args.short_url, args.event_filter)
-        if scheduled_slug:
-            log(f"🔍 Using scheduled Abbey tournament: {scheduled_slug}")
-            args.tournament = scheduled_slug
-            args.short_url = None
-
     # Resolve a tournament slug/page to one event, unless auto mode should
     # combine active singles/doubles/amateur events on each refresh.
     if args.token and not args.event and (args.tournament or args.slug):
@@ -322,40 +327,19 @@ def main():
     if args.short_url and args.token and not args.slug:
         log(f"🔍 Resolving short URL: {args.short_url}")
         try:
-            import asyncio
             from .api import TournamentAPI
             from .api.dashboard_api import derive_tournament_slug_from_event_slug
-            from .utils.resolve import resolve_tournament_slug_from_unique_string
 
             tmp_api = TournamentAPI(api_token=args.token)
             short_url_slug = _normalize_short_url(args.short_url)
-            tournament_slug = None
-
-            events = asyncio.run(tmp_api.get_events_for_tournament(short_url_slug))
-            if events:
-                log(f"✅ Resolved short URL via start.gg API alias: {short_url_slug}")
-            else:
-                is_abbey_short_url = _is_abbey_short_url(short_url_slug)
-                if is_abbey_short_url:
-                    log("🔍 Falling back to start.gg API search for Abbey weekly")
-                    tournament_slug = asyncio.run(
-                        tmp_api.find_nearest_abbey_tournament_slug()
-                    )
-
-                if not tournament_slug:
-                    try:
-                        tournament_slug = resolve_tournament_slug_from_unique_string(
-                            short_url_slug
-                        )
-                    except Exception as resolve_error:
-                        if not is_abbey_short_url:
-                            raise
-                        log(f"⚠️  Short URL redirect resolution failed: {resolve_error}")
-                        raise RuntimeError(
-                            "Could not find a nearby Melee @ Abbey Tavern tournament "
-                            "via start.gg API search or web redirect"
-                        ) from resolve_error
-                events = asyncio.run(tmp_api.get_events_for_tournament(tournament_slug))
+            events, tournament_slug = _resolve_short_url_events(tmp_api, short_url_slug)
+            if short_url_slug == "abbeydubs" and asyncio.run(
+                tmp_api.is_tournament_complete(tournament_slug or short_url_slug)
+            ):
+                log("🔍 Abbey weekend doubles is complete. Loading the weekly in auto mode.")
+                short_url_slug = "abbey"
+                args.event_filter = "auto"
+                events, tournament_slug = _resolve_short_url_events(tmp_api, short_url_slug)
 
             if not events:
                 log(

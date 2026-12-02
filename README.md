@@ -123,9 +123,8 @@ export STARTGG_API_TOKEN="your-actual-token-here"
 ```
 
 To use a different shortcut on boot, export `SHORT_URL` in `~/.bashrc` before the
-auto-start block. On November 21, 2026 (Pacific time), the default `abbey` launch
-in `auto` mode opens Weekend Doubles @ Abbey Tavern #1. Later launches go back to
-weekly discovery.
+auto-start block. `abbey` selects the weekly. If `abbeydubs` points to a completed
+tournament, Matchcaller opens the weekly in `auto` mode on the next launch.
 
 The startup script defaults to `auto`. If `EVENT_FILTER` is already set to
 `singles` or `doubles` in the environment, set it to `auto` to include the amateur

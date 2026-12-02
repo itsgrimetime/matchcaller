@@ -185,6 +185,17 @@ class TestTransportInjection:
         ]
 
     @pytest.mark.asyncio
+    async def test_fetch_sets_surfaces_graphql_error_on_later_page(self):
+        transport = FakeTransport(post_results=[
+            HTTPResult(status=200, text="", json_data=_event_sets_payload([_set_node(1)])),
+            HTTPResult(status=200, text="", json_data={"errors": [{"message": "Try again"}]}),
+        ])
+        api = TournamentAPI(api_token="test_token", event_id="12345", transport=transport)
+
+        with pytest.raises(Exception, match="Try again"):
+            await api.fetch_sets()
+
+    @pytest.mark.asyncio
     async def test_fetch_sets_log_does_not_include_token_suffix(self):
         transport = FakeTransport(
             post_results=[

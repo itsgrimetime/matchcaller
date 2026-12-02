@@ -91,6 +91,30 @@ class TournamentDisplay(App[None]):
         background: $primary-darken-1;
     }
 
+    #status-bar {
+        dock: bottom;
+        height: 1;
+        background: $primary-darken-1;
+    }
+
+    #status-bar Footer {
+        dock: none;
+        width: 1fr;
+    }
+
+    #refresh-status {
+        width: auto;
+        min-width: 15;
+        height: 1;
+        padding: 0 1;
+        text-align: right;
+    }
+
+    #refresh-status.-failed {
+        color: $warning;
+        text-style: bold;
+    }
+
     #main-container {
         height: 1fr;
         overflow-y: auto;
@@ -210,6 +234,7 @@ class TournamentDisplay(App[None]):
             event_id,
             event_slug,
         )
+        self._show_refresh_status = bool(api_token or api is not None or dashboard_source is not None)
         controller_factory = (
             refresh_controller_factory or _default_refresh_controller_factory
         )
@@ -254,7 +279,10 @@ class TournamentDisplay(App[None]):
         """Create the UI layout"""
         yield Header()
         yield ScrollableContainer(Horizontal(id="pools-container"), id="main-container")
-        yield Footer()
+        if self._show_refresh_status:
+            yield Horizontal(Footer(), Static(id="refresh-status"), id="status-bar")
+        else:
+            yield Footer()
 
     def on_mount(self) -> None:
         """Initialize the app"""
@@ -354,32 +382,29 @@ class TournamentDisplay(App[None]):
         self.update_table()
         log("✅ Mock data loaded successfully")
 
-    @work(exclusive=True)
+    @work
     async def fetch_tournament_data(self) -> None:
         """Fetch tournament data from API (async worker)"""
+        if not self.refresh_controller.begin_refresh():
+            return
+
+        succeeded = False
         log("🔄 fetch_tournament_data() STARTED")
         try:
+            self._update_refresh_status()
             if self.dashboard_source is not None:
                 dashboard = await self.dashboard_source.fetch_dashboard_state(
                     previous_state=self.dashboard_state,
                 )
-                self.dashboard_state = dashboard
                 if dashboard.main is None:
                     raise Exception("Dashboard state did not include main tournament data")
                 snapshot = build_display_snapshot(dashboard.main)
                 snapshot = replace(snapshot, last_update=dashboard.last_update)
-                self._apply_snapshot(snapshot)
-                self.update_table()
-                return
+                self.dashboard_state = dashboard
+            else:
+                data = await self.api.fetch_sets()
+                snapshot = build_display_snapshot(data)
 
-            log("🔄 About to call api.fetch_sets()...")
-            data = await self.api.fetch_sets()
-            log(
-                "🔄 api.fetch_sets() returned: "
-                f"{type(data)} with keys: "
-                f"{list(data.keys()) if isinstance(data, dict) else 'not a dict'}"
-            )
-            snapshot = build_display_snapshot(data)
             self._apply_snapshot(snapshot)
             log(f"🔄 Event name set to: {self.event_name}")
             log(f"🔄 Tournament title set to: {self.title}")
@@ -392,6 +417,7 @@ class TournamentDisplay(App[None]):
             # Update table directly since we're in the main thread
             log("🔄 About to call update_table()...")
             self.update_table()
+            succeeded = True
             log(
                 f"✅ Data updated: {self.total_sets} total, {self.ready_sets} ready, {self.in_progress_sets} in progress"
             )
@@ -401,9 +427,16 @@ class TournamentDisplay(App[None]):
             import traceback
 
             log(f"❌ Full traceback: {traceback.format_exc()}")
-            # Keep existing data, just update timestamp to show we tried
             self.last_update = build_error_timestamp()
-            # Don't clear the display or change data - keep showing last successful state
+            if not self.refresh_controller.has_snapshot:
+                self._replace_pools_with_message(
+                    "Refresh failed",
+                    "Waiting for match data from start.gg. Press R to retry.",
+                    message_id="refresh-error",
+                )
+        finally:
+            self.refresh_controller.finish_refresh(succeeded=succeeded)
+            self._update_refresh_status()
 
     @work(exclusive=True, group="alerts")
     async def fetch_alerts(self) -> None:
@@ -613,8 +646,22 @@ class TournamentDisplay(App[None]):
         if updated_in_place:
             log("✅ Table updated successfully with separate pool sections")
 
+    def _update_refresh_status(self) -> None:
+        if not self._show_refresh_status:
+            return
+        widgets = self.query("#refresh-status")
+        if not widgets:
+            return
+
+        status = widgets.first(Static)
+        text = self.refresh_controller.status_text()
+        if status.renderable != text:
+            status.update(text)
+        status.set_class(self.refresh_controller.refresh_failed, "-failed")
+
     def update_display(self) -> None:
         """Update time-dependent displays (called every second)"""
+        self._update_refresh_status()
         if self.refresh_controller.ui_busy:
             return
 

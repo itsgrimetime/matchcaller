@@ -135,6 +135,35 @@ def _amateur_event() -> dict:
 
 @pytest.mark.unit
 class TestMultiEventTournamentAPI:
+    @pytest.mark.parametrize(
+        "result, message",
+        [
+            (HTTPResult(status=503, text="Unavailable"), "HTTP 503"),
+            (_result({"data": {"tournament": None}}), "Missing tournament events"),
+        ],
+    )
+    async def test_failed_discovery_cannot_clear_the_board(self, result, message):
+        api = MultiEventTournamentAPI(
+            api_token="token", tournament_slug="weekly", transport=FakeTransport([result]),
+        )
+
+        with pytest.raises((RuntimeError, ValueError), match=message):
+            await api.fetch_sets()
+
+    @pytest.mark.asyncio
+    async def test_failed_event_does_not_publish_partial_combined_board(self):
+        transport = FakeTransport([
+            _result(_events_payload(_main_events())),
+            _result(_event_sets_payload("Melee Doubles", [_set_node(20, prefix="D")])),
+            HTTPResult(status=503, text="Unavailable"),
+        ])
+        api = MultiEventTournamentAPI(
+            api_token="token", tournament_slug="weekly", transport=transport,
+        )
+
+        with pytest.raises(RuntimeError, match="Could not refresh Melee Singles"):
+            await api.fetch_sets()
+
     @pytest.mark.asyncio
     async def test_fetch_sets_includes_both_brackets_at_a_doubles_only_tournament(self):
         tournament_slug = "weekend-doubles"

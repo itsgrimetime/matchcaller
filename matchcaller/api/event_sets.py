@@ -18,8 +18,10 @@ MAX_EVENT_SET_PAGES = 10
 
 def _event_set_nodes(raw_data: Mapping[str, Any]) -> list[Any]:
     sets = (((raw_data.get("data") or {}).get("event") or {}).get("sets") or {})
-    nodes = sets.get("nodes") or []
-    return nodes if isinstance(nodes, list) else []
+    nodes = sets.get("nodes")
+    if not isinstance(nodes, list):
+        raise ValueError("Missing event set nodes in start.gg response")
+    return nodes
 
 
 def _event_set_total_pages(raw_data: Mapping[str, Any]) -> int | None:
@@ -89,11 +91,11 @@ async def fetch_event_sets_payload(
             raise ValueError("Expected JSON object from start.gg API")
 
         raw_data = response.json_data
-        pages.append(raw_data)
         if raw_data.get("errors"):
-            return _merge_event_set_pages(pages)
+            return raw_data
 
         nodes = _event_set_nodes(raw_data)
+        pages.append(raw_data)
         total_pages = _event_set_total_pages(raw_data) or total_pages
         if total_pages is not None:
             if page >= total_pages:

@@ -1,5 +1,6 @@
 """Unit tests for refresh coordination helpers."""
 
+from collections.abc import Callable
 from unittest.mock import Mock
 
 import pytest
@@ -16,11 +17,11 @@ class DummyApp:
     """Minimal app stub for refresh-controller unit tests."""
 
     def __init__(self) -> None:
-        self.intervals: list[tuple[float, object]] = []
+        self.intervals: list[tuple[float, Callable[[], None]]] = []
         self.deferred_calls: list[object] = []
         self.notifications: list[str] = []
 
-    def set_interval(self, interval: float, callback: object) -> None:
+    def set_interval(self, interval: float, callback: Callable[[], None]) -> None:
         self.intervals.append((interval, callback))
 
     def call_later(self, callback: object) -> None:
@@ -112,6 +113,29 @@ class TestRefreshController:
 
         assert app.deferred_calls == [flush_update]
         assert not controller.ui_busy
+
+    def test_countdown_restarts_on_automatic_refresh_and_marks_stale_data(self, monkeypatch):
+        now = 100.0
+        monkeypatch.setattr("matchcaller.ui.refresh_controller.monotonic", lambda: now)
+        app = DummyApp()
+        controller = RefreshController(app, poll_interval=30)
+
+        def fetch_data() -> None:
+            assert controller.begin_refresh()
+
+        controller.start(update_display=lambda: None, fetch_tournament_data=fetch_data)
+
+        assert controller.begin_refresh()
+        controller.finish_refresh(succeeded=True)
+        now = 129.0
+        assert controller.status_text() == "Refresh in 1s"
+
+        now = 130.0
+        app.intervals[1][1]()
+        assert controller.status_text() == "Refreshing…"
+        assert not controller.begin_refresh()
+        controller.finish_refresh(succeeded=False)
+        assert controller.status_text() == "Stale · retry 30s"
 
     def test_refresh_now_triggers_fetch_and_notification(self):
         app = DummyApp()

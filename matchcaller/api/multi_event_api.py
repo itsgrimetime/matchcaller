@@ -37,7 +37,9 @@ class MultiEventTournamentAPI:
 
     async def fetch_sets(self) -> TournamentState:
         """Fetch and combine active sets from relevant tournament events."""
-        events = await self._event_api.get_events_for_tournament(self.tournament_slug)
+        events = await self._event_api.get_events_for_tournament(
+            self.tournament_slug, raise_on_error=True,
+        )
         selected_events = select_main_events(events)
         if not selected_events:
             return TournamentState(
@@ -55,20 +57,16 @@ class MultiEventTournamentAPI:
         last_tournament_name = self.tournament_slug
         finals_pending = False
         for event in selected_events:
+            event_api = TournamentAPI(
+                api_token=self.api_token,
+                event_id=event.get("id"),
+                event_slug=event.get("slug"),
+                transport=self.transport,
+            )
             try:
-                event_api = TournamentAPI(
-                    api_token=self.api_token,
-                    event_id=event.get("id"),
-                    event_slug=event.get("slug"),
-                    transport=self.transport,
-                )
                 state = await event_api.fetch_sets()
             except Exception as exc:
-                log(
-                    f"⚠️  Could not fetch event {event.get('name', 'unknown')}: "
-                    f"{type(exc).__name__}: {exc}"
-                )
-                continue
+                raise RuntimeError(f"Could not refresh {event['name']}: {exc}") from exc
 
             last_tournament_name = state.tournament_name or last_tournament_name
             finals_pending = finals_pending or state.finals_pending

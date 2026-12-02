@@ -211,10 +211,13 @@ class TournamentAPI:
             log(f"❌ Error parsing API response: {e}")
             raise
 
-    async def get_events_for_tournament(self, tournament_slug: str) -> list[dict[str, str]]:
+    async def get_events_for_tournament(
+        self, tournament_slug: str, *, raise_on_error: bool = False
+    ) -> list[dict[str, str]]:
         """Get all events for a tournament slug (e.g., 'melee-abbey-tavern-122').
 
         Returns a list of dicts with 'id', 'name', and 'slug' keys.
+        Refresh callers can opt in to errors instead of an empty lookup result.
         """
         variables = {"slug": tournament_slug}
 
@@ -228,23 +231,20 @@ class TournamentAPI:
             )
             if response.status != 200:
                 error_text = response.text or str(response.json_data)
-                log(f"❌ HTTP Error fetching events: {error_text}")
-                return []
+                raise RuntimeError(f"HTTP {response.status} fetching events: {error_text}")
 
             if not isinstance(response.json_data, dict):
-                log("❌ Tournament events endpoint returned a non-JSON response")
-                return []
+                raise ValueError("Tournament events endpoint returned a non-JSON response")
 
             raw_data = response.json_data
-            result = parse_tournament_events_payload(raw_data)
-            if not result:
-                if raw_data.get("errors"):
-                    log(f"❌ GraphQL errors: {raw_data['errors']}")
-                else:
-                    log(f"❌ No tournament found for slug: {tournament_slug}")
-                return []
+            if raw_data.get("errors"):
+                raise RuntimeError(f"GraphQL errors: {raw_data['errors']}")
 
-            tournament = (raw_data.get("data") or {}).get("tournament") or {}
+            tournament = (raw_data.get("data") or {}).get("tournament")
+            if not isinstance(tournament, dict) or not isinstance(tournament.get("events"), list):
+                raise ValueError(f"Missing tournament events for slug: {tournament_slug}")
+
+            result = parse_tournament_events_payload(raw_data)
             log(
                 f"✅ Found {len(result)} events for {tournament.get('name', tournament_slug)}"
             )
@@ -254,6 +254,8 @@ class TournamentAPI:
 
         except Exception as e:
             log(f"❌ Error fetching tournament events: {type(e).__name__}: {e}")
+            if raise_on_error:
+                raise
             return []
 
     async def is_tournament_complete(self, tournament_slug: str) -> bool:

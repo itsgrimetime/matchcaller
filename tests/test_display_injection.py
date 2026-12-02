@@ -14,14 +14,17 @@ from matchcaller.ui.tournament_display import TournamentDisplay
 class StubTournamentSource:
     """Deterministic tournament source for Textual tests."""
 
-    def __init__(self, snapshots: list[TournamentState]) -> None:
+    def __init__(self, snapshots: list[TournamentState | Exception]) -> None:
         self.snapshots = list(snapshots)
         self.calls = 0
 
     async def fetch_sets(self) -> TournamentState:
         self.calls += 1
         index = min(self.calls - 1, len(self.snapshots) - 1)
-        return self.snapshots[index]
+        snapshot = self.snapshots[index]
+        if isinstance(snapshot, Exception):
+            raise snapshot
+        return snapshot
 
 
 class StubAlertSource:
@@ -225,6 +228,48 @@ class TestDisplayInjection:
 
             assert source.calls == 2
             assert app.in_progress_sets == 1
+
+    @pytest.mark.asyncio
+    async def test_refresh_status_preserves_board_during_outage_and_recovers(self, monkeypatch):
+        now = 100.0
+        monkeypatch.setattr("matchcaller.ui.refresh_controller.monotonic", lambda: now)
+        active = _single_match_state(state=2)
+        empty = active.model_copy(update={"sets": []})
+        source = StubTournamentSource([active, RuntimeError("start.gg unavailable"), empty])
+        app = TournamentDisplay(api=source, poll_interval=30)
+
+        async with app.run_test(size=(50, 15)) as pilot:
+            await pilot.pause()
+            status = app.query_one("#refresh-status", Static)
+            table = app.query_one("#pool-pool-a DataTable", DataTable)
+            assert status.renderable == "Refresh in 30s"
+
+            now = 108.0
+            app.update_display()
+            assert status.renderable == "Refresh in 22s"
+            await pilot.press("r")
+            await pilot.pause()
+            assert status.renderable == "Stale · retry 22s"
+            assert status.has_class("-failed")
+            assert app.query_one("#pool-pool-a DataTable", DataTable) is table
+            assert app.total_sets == 1
+
+            await pilot.press("r")
+            await pilot.pause()
+            assert status.renderable == "Refresh in 22s"
+            assert not status.has_class("-failed")
+            assert app.query_one("#no-matches")
+
+    @pytest.mark.asyncio
+    async def test_initial_refresh_failure_distinguishes_missing_and_empty_data(self, monkeypatch):
+        monkeypatch.setattr("matchcaller.ui.refresh_controller.monotonic", lambda: 100.0)
+        source = StubTournamentSource([RuntimeError("start.gg unavailable")])
+        app = TournamentDisplay(api=source, poll_interval=30)
+
+        async with app.run_test(size=(50, 15)) as pilot:
+            await pilot.pause()
+            assert app.query_one("#refresh-status", Static).renderable == "No data · retry 30s"
+            assert app.query_one("#refresh-error")
 
     @pytest.mark.asyncio
     async def test_round_robin_call_board_updates_then_switches_to_seeded_elimination(self):
